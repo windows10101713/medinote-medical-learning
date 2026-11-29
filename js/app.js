@@ -5,6 +5,8 @@
   const PASS_PERCENT = 70;
   // 암기 상자 단계: 0이 가장 자주 복습되고, BOX_COUNT - 1 이면 암기 완료
   const BOX_COUNT = 5;
+  const XP_PER_LEVEL = 150;
+  const DAILY_XP_GOAL = 30;
 
   const app = document.getElementById("app");
 
@@ -18,13 +20,146 @@
   let state = loadState();
 
   function loadState() {
-    const empty = { completed: {}, scores: {}, cards: {} };
+    const empty = {
+      completed: {},
+      scores: {},
+      cards: {},
+      game: { xp: 0, studyDate: null, streak: 0, dailyDate: null, dailyXp: 0, quizRewards: {}, cardRewards: {} },
+    };
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      return saved && typeof saved === "object" ? { ...empty, ...saved } : empty;
+      if (!saved || typeof saved !== "object") return empty;
+      const game = saved.game && typeof saved.game === "object" ? saved.game : {};
+      return {
+        ...empty,
+        ...saved,
+        game: {
+          ...empty.game,
+          ...game,
+          quizRewards: game.quizRewards && typeof game.quizRewards === "object" ? game.quizRewards : {},
+          cardRewards: game.cardRewards && typeof game.cardRewards === "object" ? game.cardRewards : {},
+        },
+      };
     } catch (e) {
       return empty;
     }
+  }
+
+  function todayKey() {
+    const date = new Date();
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+
+  function dayDifference(from, to) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from || "") || !/^\d{4}-\d{2}-\d{2}$/.test(to || "")) return null;
+    return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000);
+  }
+
+  function recordActivity(earnedXp) {
+    const game = state.game;
+    const today = todayKey();
+    if (game.dailyDate !== today) {
+      game.dailyDate = today;
+      game.dailyXp = 0;
+    }
+    if (game.studyDate !== today) {
+      game.streak = dayDifference(game.studyDate, today) === 1 ? game.streak + 1 : 1;
+      game.studyDate = today;
+    }
+    game.xp += earnedXp;
+    game.dailyXp += earnedXp;
+    saveState();
+  }
+
+  function levelForXp(xp) {
+    return Math.floor(xp / XP_PER_LEVEL) + 1;
+  }
+
+  function currentStreak() {
+    const daysSinceStudy = dayDifference(state.game.studyDate, todayKey());
+    return daysSinceStudy === 0 || daysSinceStudy === 1 ? state.game.streak : 0;
+  }
+
+  function quizXpForScore(percent) {
+    return Math.round(percent * 0.4) + (percent >= PASS_PERCENT ? 20 : 0);
+  }
+
+  function gamePanel() {
+    const { xp } = state.game;
+    const level = levelForXp(xp);
+    const withinLevel = xp % XP_PER_LEVEL;
+    const todayXp = state.game.dailyDate === todayKey() ? state.game.dailyXp : 0;
+    const dailyPercent = Math.min(100, Math.round((todayXp / DAILY_XP_GOAL) * 100));
+    const levelNames = ["의학 새싹", "기초 탐험가", "지식 수집가", "임상 추론가", "메디노트 마스터"];
+    const title = levelNames[Math.min(level - 1, levelNames.length - 1)];
+    const xpBar = el("div", {
+      className: "progress-bar game-progress",
+      role: "progressbar",
+      "aria-label": "다음 레벨까지 경험치",
+      "aria-valuemin": "0",
+      "aria-valuemax": String(XP_PER_LEVEL),
+      "aria-valuenow": String(withinLevel),
+    }, el("div", { style: `width:${(withinLevel / XP_PER_LEVEL) * 100}%` }));
+    const dailyBar = el("div", {
+      className: "progress-bar game-progress daily-progress",
+      role: "progressbar",
+      "aria-label": "오늘의 경험치 목표",
+      "aria-valuemin": "0",
+      "aria-valuemax": String(DAILY_XP_GOAL),
+      "aria-valuenow": String(Math.min(todayXp, DAILY_XP_GOAL)),
+    }, el("div", { style: `width:${dailyPercent}%` }));
+
+    return el("section", { className: "game-hud", "aria-label": "플레이어 상태" },
+      el("div", { className: "player-level" },
+        el("div", { className: "level-emblem", "aria-hidden": "true", text: String(level) }),
+        el("div", null,
+          el("div", { className: "player-title", text: title }),
+          el("div", { className: "player-xp", text: `${xp} XP 전체 경험치` }))),
+      el("div", { className: "level-track" },
+        el("div", { className: "game-track-label" },
+          el("span", { text: `레벨 ${level}` }),
+          el("span", { text: `${withinLevel} / ${XP_PER_LEVEL} XP` })),
+        xpBar),
+      el("div", { className: "daily-quest" },
+        el("div", { className: "quest-icon", "aria-hidden": "true", text: "★" }),
+        el("div", { className: "quest-content" },
+          el("div", { className: "game-track-label" },
+            el("strong", { text: "오늘의 미션" }),
+            el("span", { text: `${Math.min(todayXp, DAILY_XP_GOAL)} / ${DAILY_XP_GOAL} XP` })),
+          dailyBar,
+          el("div", { className: "quest-caption", text: todayXp >= DAILY_XP_GOAL ? "미션 완료! 내일도 도전해요." : "퀴즈와 용어 카드로 오늘의 목표를 채워 보세요." }))),
+      el("div", { className: "streak-count" },
+        el("span", { className: "streak-flame", "aria-hidden": "true", text: "♨" }),
+        el("div", null,
+          el("strong", { text: `${currentStreak()}일` }),
+          el("span", { text: "연속 학습" }))));
+  }
+
+  function achievementPanel() {
+    const completed = lessons.filter((lesson) => state.completed[lesson.id]).length;
+    const mastered = lessons.reduce((count, lesson) =>
+      count + lesson.terms.filter((term, index) => state.cards[`${lesson.id}#${index}`] === BOX_COUNT - 1).length, 0);
+    const achievements = [
+      { icon: "✦", name: "첫 강의", unlocked: completed >= 1, goal: "강의 1개 완료" },
+      { icon: "◆", name: "꾸준한 탐험가", unlocked: completed >= 5, goal: "강의 5개 완료" },
+      { icon: "♨", name: "연속 학습", unlocked: currentStreak() >= 3, goal: "3일 연속 학습" },
+      { icon: "▣", name: "용어 수집가", unlocked: mastered >= 10, goal: "용어 10개 암기" },
+      { icon: "★", name: "경험치 부자", unlocked: state.game.xp >= 500, goal: "500 XP 획득" },
+    ];
+    return el("section", { className: "card achievement-panel" },
+      el("div", { className: "achievement-heading" },
+        el("div", null,
+          el("span", { className: "eyebrow", text: "ACHIEVEMENTS" }),
+          el("h2", { text: "도전 과제" })),
+        el("span", { className: "achievement-count", text: `${achievements.filter((item) => item.unlocked).length} / ${achievements.length} 획득` })),
+      el("div", { className: "achievement-list" }, achievements.map((item) =>
+        el("div", { className: `achievement ${item.unlocked ? "unlocked" : "locked"}` },
+          el("span", { className: "achievement-icon", "aria-hidden": "true", text: item.icon }),
+          el("span", null,
+            el("strong", { text: item.name }),
+            el("small", { text: item.unlocked ? "달성 완료" : item.goal })))))
+    );
   }
 
   function saveState() {
@@ -156,7 +291,9 @@
 
     setView(
       hero,
+      gamePanel(),
       summary,
+      achievementPanel(),
       el("div", { className: "section-heading" },
         el("div", null,
           el("span", { className: "eyebrow", text: "COURSE LIBRARY" }),
@@ -322,12 +459,18 @@
     const total = lesson.quiz.length;
     const pct = Math.round((correct / total) * 100);
     const passed = pct >= PASS_PERCENT;
+    const previousLevel = levelForXp(state.game.xp);
 
     if (state.scores[lesson.id] === undefined || pct > state.scores[lesson.id]) {
       state.scores[lesson.id] = pct;
     }
     if (passed) state.completed[lesson.id] = true;
-    saveState();
+    const rewardTarget = quizXpForScore(pct);
+    const previousReward = Number(state.game.quizRewards[lesson.id]) || 0;
+    const earnedXp = Math.max(0, rewardTarget - previousReward);
+    state.game.quizRewards[lesson.id] = Math.max(previousReward, rewardTarget);
+    recordActivity(earnedXp);
+    const leveledUp = levelForXp(state.game.xp) > previousLevel;
 
     setView(
       el("h1", { text: `${lesson.title} 퀴즈 결과` }),
@@ -341,6 +484,11 @@
             ? "강의를 완료했습니다. 잘하셨습니다!"
             : `${PASS_PERCENT}점 이상이면 강의가 완료 처리됩니다. 틀린 문제를 복습한 뒤 다시 도전해 보세요.`,
         })),
+      el("section", { className: `card reward-card${earnedXp > 0 ? " reward-earned" : ""}` },
+        el("span", { className: "reward-icon", "aria-hidden": "true", text: earnedXp > 0 ? "★" : "✓" }),
+        el("div", null,
+          el("strong", { text: earnedXp > 0 ? `+${earnedXp} XP 획득!` : "이번 기록으로 추가 경험치는 없어요" }),
+          el("p", { text: leveledUp ? `레벨 업! 레벨 ${levelForXp(state.game.xp)} 달성` : `현재 레벨 ${levelForXp(state.game.xp)} · 더 높은 점수를 기록하면 추가 XP를 받아요.` }))),
       wrong.length > 0
         ? el("section", { className: "card" },
             el("h2", { text: "틀린 문제 복습" }),
@@ -388,13 +536,20 @@
 
     const deck = { cards, current: null, flipped: false };
     const statsBox = el("div", { className: "stats", style: "margin-bottom:16px" });
+    const rewardNotice = el("p", { className: "card-reward-notice", "aria-live": "polite", text: "카드를 복습하고 경험치를 모아 보세요." });
     const face = el("button", { className: "card flashcard", type: "button" });
     const controls = el("div", { className: "btn-row", style: "justify-content:center" });
 
     const rate = (remembered) => {
       const key = deck.current.key;
       state.cards[key] = remembered ? Math.min(BOX_COUNT - 1, boxOf(key) + 1) : 0;
-      saveState();
+      const today = todayKey();
+      const earnedXp = state.game.cardRewards[key] === today ? 0 : remembered ? 2 : 1;
+      if (earnedXp > 0) state.game.cardRewards[key] = today;
+      recordActivity(earnedXp);
+      rewardNotice.textContent = earnedXp > 0
+        ? `+${earnedXp} XP! ${remembered ? "기억한 용어를 모았어요." : "다시 보면 더 잘 기억날 거예요."}`
+        : "이 카드는 오늘 이미 경험치를 받았어요. 계속 복습해 보세요!";
       deck.flipped = false;
       deck.current = pickCard(deck);
       paint();
@@ -437,6 +592,7 @@
       el("h1", { text: title }),
       el("p", { className: "desc", text: "‘모르겠어요’를 고르면 더 자주 나오고, ‘알아요’를 고를수록 간격이 길어지며 암기 완료 단계로 올라갑니다." }),
       statsBox,
+      rewardNotice,
       face,
       controls);
     paint();
@@ -454,6 +610,8 @@
 
     setView(
       el("h1", { text: "내 진도" }),
+      gamePanel(),
+      achievementPanel(),
       el("section", { className: "card" },
         el("div", { className: "stats" },
           stat(`${done} / ${lessons.length}`, "완료한 강의"),
